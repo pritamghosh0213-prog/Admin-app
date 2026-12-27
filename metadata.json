@@ -1,0 +1,6 @@
+{
+  "name": "Gyan Mukut",
+  "description": "Coaching institute management app for students, teachers, batches, routines, fees, teacher payments, and expenses.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

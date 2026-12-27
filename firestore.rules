@@ -1,0 +1,142 @@
+rules_version = '2';
+
+// Gyan Mukut Institute Management — Firestore Security Rules
+// Strictly restricts ALL reads/writes to verified-email admins only.
+// Students, teachers (non-admin), and guardians have NO login and NO access.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null
+        && request.auth.token.email != null
+        && request.auth.token.email_verified == true;
+    }
+
+    function normalizedEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    // Main Admin email (update if transferring ownership)
+    function isMainAdmin() {
+      return isSignedIn() && normalizedEmail() == 'pritamghosh0213@gmail.com';
+    }
+
+    // Secondary Admin doc stored under /admins/{lowercaseEmail}
+    function isSecondaryAdmin() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/admins/$(normalizedEmail()))
+        && get(/databases/$(database)/documents/admins/$(normalizedEmail())).data.active == true;
+    }
+
+    function isAdmin() {
+      return isMainAdmin() || isSecondaryAdmin();
+    }
+
+    // Helper: non-negative integer
+    function isNonNegInt(val) {
+      return val is int && val >= 0;
+    }
+
+    // Helper: audit fields present
+    function hasAuditFields(data) {
+      return data.updatedBy is string && data.updatedBy.size() > 0
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Admins collection (keyed by lowercase Google email)
+    match /admins/{emailKey} {
+      allow read: if isAdmin();
+      allow create, update, delete: if isMainAdmin();
+    }
+
+    // Teachers
+    match /teachers/{teacherId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && hasAuditFields(request.resource.data)
+        && request.resource.data.name is string && request.resource.data.name.size() > 0
+        && request.resource.data.mobile is string && request.resource.data.mobile.size() == 10
+        && request.resource.data.deleted == false;
+      allow update: if isAdmin() && hasAuditFields(request.resource.data)
+        && (
+          // Only main admin may delete (soft-delete) or restore
+          (request.resource.data.deleted == resource.data.deleted)
+          || isMainAdmin()
+        );
+      allow delete: if false; // Soft-delete only (Rule 10)
+    }
+
+    // Batches
+    match /batches/{batchId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && hasAuditFields(request.resource.data)
+        && request.resource.data.name is string && request.resource.data.name.size() > 0
+        && isNonNegInt(request.resource.data.defaultFee)
+        && isNonNegInt(request.resource.data.defaultTeacherAmount)
+        && request.resource.data.defaultTeacherAmount <= request.resource.data.defaultFee
+        && request.resource.data.deleted == false;
+      allow update: if isAdmin() && hasAuditFields(request.resource.data)
+        && isNonNegInt(request.resource.data.defaultFee)
+        && isNonNegInt(request.resource.data.defaultTeacherAmount)
+        && request.resource.data.defaultTeacherAmount <= request.resource.data.defaultFee
+        && ((request.resource.data.deleted == resource.data.deleted) || isMainAdmin());
+      allow delete: if false; // Soft-delete only (Rule 10)
+    }
+
+    // Students
+    match /students/{studentId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && hasAuditFields(request.resource.data)
+        && request.resource.data.name is string && request.resource.data.name.size() > 0
+        && request.resource.data.mobile is string && request.resource.data.mobile.size() == 10
+        && request.resource.data.deleted == false;
+      allow update: if isAdmin() && hasAuditFields(request.resource.data)
+        && ((request.resource.data.deleted == resource.data.deleted) || isMainAdmin());
+      allow delete: if false; // Soft-delete only (Rule 10)
+    }
+
+    // Enrolments
+    match /enrolments/{enrolmentId} {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && hasAuditFields(request.resource.data)
+        && isNonNegInt(request.resource.data.admissionFee);
+      allow delete: if false;
+    }
+
+    // Payments — Document ID MUST be "{enrolmentId}_{YYYY-MM}" (Rule 12)
+    match /payments/{paymentId} {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && hasAuditFields(request.resource.data)
+        && paymentId == request.resource.data.enrolmentId + '_' + request.resource.data.month
+        && isNonNegInt(request.resource.data.amount)
+        && isNonNegInt(request.resource.data.teacherAmount)
+        && request.resource.data.teacherAmount <= request.resource.data.amount;
+      allow delete: if false; // Reverse by setting paid = false
+    }
+
+    // Teacher Payments
+    match /teacherPayments/{tpId} {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && hasAuditFields(request.resource.data)
+        && isNonNegInt(request.resource.data.amount);
+      allow delete: if false; // Cancel by setting cancelled = true
+    }
+
+    // Expenses
+    match /expenses/{expenseId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && hasAuditFields(request.resource.data)
+        && isNonNegInt(request.resource.data.amount)
+        && request.resource.data.deleted == false;
+      allow update: if isAdmin() && hasAuditFields(request.resource.data)
+        && isNonNegInt(request.resource.data.amount)
+        && ((request.resource.data.deleted == resource.data.deleted) || isMainAdmin());
+      allow delete: if false; // Soft-delete only
+    }
+
+    // Deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
